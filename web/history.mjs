@@ -23,16 +23,37 @@ export function comparable(a, b) {
   return Number.isFinite(ra) && Number.isFinite(rb) && Math.abs(ra-rb) <= tolerance && b.time < Math.min(ra, rb);
 }
 
-// samePlan requires matching plans; Claude and Codex also require a known plan.
+// selectWindow matches the dashboard's tightest-window rule and keeps Antigravity on Gemini limits.
+export function selectWindow(row, kind) {
+  const candidates = (row.windows || []).filter(w => w.kind === kind && (row.provider !== 'antigravity' || w.id === 'gemini-5h' || w.id === 'gemini-weekly'));
+  if (!candidates.length) return undefined;
+  const valid = candidates.filter(w => !w.inferred && Number.isFinite(w.left) && w.left >= 0 && w.left <= 1);
+  if (!valid.length) return candidates[0];
+  return valid.reduce((a, b) => !a || b.left < a.left ? b : a, null);
+}
+
+// sameWindow compares bucket identity including group identity when reported.
+export function sameWindow(a, b) {
+  return !!a.window.id && a.window.id === b.window.id && (a.window.group_id || '') === (b.window.group_id || '');
+}
+
+// samePlan allows missing supplemental plans on Antigravity and Grok while breaking on known plan changes.
 export function samePlan(a, b) {
-  const pa = a.row.plan || '', pb = b.row.plan || '';
-  if (pa !== pb) return false;
-  return pa !== '' || a.row.provider === 'antigravity' || a.row.provider === 'xai';
+  const pa = a.knownPlan ?? (a.row.plan || ''), pb = b.knownPlan ?? (b.row.plan || '');
+  if (a.row.provider === 'antigravity' || a.row.provider === 'xai') {
+    return !pa || !pb || pa === pb;
+  }
+  return pa !== '' && pa === pb;
+}
+
+// carryPlan keeps the last known supplemental plan across a missing-plan poll in the same segment.
+export function carryPlan(prev, next) {
+  next.knownPlan = next.row.plan || (prev && samePlan(prev, next) ? (prev.knownPlan ?? (prev.row.plan || '')) : '');
 }
 
 // adjacent identifies nearby measurements from the same recording session and plan.
 function adjacent(a, b) {
-  if (!a || !b || a.row.account !== b.row.account || a.row.epoch !== b.row.epoch || !samePlan(a, b) || a.window.id !== b.window.id || !a.window.id) return false;
+  if (!a || !b || a.row.account !== b.row.account || a.row.epoch !== b.row.epoch || !samePlan(a, b) || !sameWindow(a, b)) return false;
   const gap = b.time-a.time;
   return gap > 0 && gap <= Math.max(75000, Math.max(a.row.every_s, b.row.every_s) * 1500);
 }
@@ -42,21 +63,25 @@ export function buildSeries(rows, kind) {
   const segments = [], observations = [];
   let previous = null, drop = 0, increase = 0, compared = 0;
   for (const row of rows) {
-    const window = row.windows?.find(w => w.kind === kind);
+    const window = selectWindow(row, kind);
     const time = Date.parse(row.at);
     const measured = !row.failure && window && !window.inferred && Number.isFinite(window.left) && window.left >= 0 && window.left <= 1 && Number.isFinite(time);
-    const point = {row, window, time, measured, delta:null};
+    const point = {row, window, time, measured, delta:null, knownPlan:row.plan || ''};
     if (measured) {
       if (comparable(previous, point)) {
+        carryPlan(previous, point);
         point.delta = (window.left - previous.window.left) * 100;
         drop += Math.max(0, -point.delta);
         increase += Math.max(0, point.delta);
         compared++;
         segments.at(-1).push(point);
       } else {
-        if (adjacent(previous, point) && window.left > previous.window.left) {
-          point.delta = (window.left - previous.window.left) * 100;
-          increase += point.delta;
+        if (adjacent(previous, point)) {
+          carryPlan(previous, point);
+          if (window.left > previous.window.left) {
+            point.delta = (window.left - previous.window.left) * 100;
+            increase += point.delta;
+          }
         }
         segments.push([point]);
       }
@@ -116,6 +141,21 @@ const PROVIDERS = {
 const PROVIDER_ORDER = ['claude','codex','antigravity','xai'];
 const providerName = provider => PROVIDERS[provider]?.name || provider;
 export const supportsWindow = (provider, kind) => (PROVIDERS[provider]?.windows || ['5h','week']).includes(kind);
+
+// isAccountStale checks poll freshness and window reset expiry, including weekly-only providers viewed on 5h.
+export function isAccountStale(group, kind, now, quotaEveryS) {
+  const p = group.series.observations.at(-1);
+  if (!p || p.row.failure || now - p.time > Math.max(300, quotaEveryS * 2) * 1000) return true;
+  if (supportsWindow(group.provider, kind)) {
+    if (!p.measured) return true;
+    return !!(p.window.reset_at && Date.parse(p.window.reset_at) <= now);
+  }
+  const supported = PROVIDERS[group.provider]?.windows || [];
+  return !supported.some(k => {
+    const w = selectWindow(p.row, k);
+    return w && !w.inferred && Number.isFinite(w.left) && w.left >= 0 && w.left <= 1 && (!w.reset_at || Date.parse(w.reset_at) > now);
+  });
+}
 const IST_OFFSET = 5.5*HOUR, DAY = 24*HOUR;
 const istFormat = options => new Intl.DateTimeFormat('en-IN', {timeZone:'Asia/Kolkata', hourCycle:'h23', ...options});
 
@@ -367,11 +407,7 @@ function startPage() {
     const excluded = series.observations.length-measured.length;
     $('coverage').textContent = `${excluded ? `${excluded} polls without a measured value. ` : ''}Gaps are unobserved. Lines stop at the last reading.`;
     const lastPoll = data.records.at(-1), failed = !!lastPoll?.failure && lastPoll.failure !== 'account_disabled';
-    const stale = groups.some(g => {
-      const p = g.series.observations.at(-1);
-      if (!p || p.row.failure || Date.parse(data.now)-p.time>Math.max(300,data.quota_every_s*2)*1000) return true;
-      return supportsWindow(g.provider, kind) ? !p.measured : !p.row.windows?.some(w => !w.inferred && Number.isFinite(w.left) && w.left >= 0 && w.left <= 1);
-    });
+    const stale = groups.some(g => isAccountStale(g, kind, Date.parse(data.now), data.quota_every_s));
     const error = data.read_error || data.status.error;
     $('recording-status').dataset.health = error ? 'error' : failed || stale ? 'warning' : !lastPoll ? 'waiting' : 'ok';
     $('health-text').textContent = error ? 'History needs attention' : failed ? 'Latest poll failed' : stale ? 'Waiting for a fresh reading' : !lastPoll ? 'Waiting for the first reading' : 'Recording automatically';

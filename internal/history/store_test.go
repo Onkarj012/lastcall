@@ -140,6 +140,11 @@ func TestAccountIdentity(t *testing.T) {
 	if AccountKey(agNoProj, quota.Result{}) == AccountKey(agNoProj2, quota.Result{}) {
 		t.Fatal("Antigravity credentials without project_id merged")
 	}
+	agNoEmail1 := cpa.Credential{Provider: "antigravity", Name: "ag-same.json", ProjectID: "proj-1"}
+	agNoEmail2 := cpa.Credential{Provider: "antigravity", Name: "ag-same.json", ProjectID: "proj-2"}
+	if AccountKey(agNoEmail1, quota.Result{}) == AccountKey(agNoEmail2, quota.Result{}) {
+		t.Fatal("Antigravity credentials without email merged different projects")
+	}
 	grokA := cpa.Credential{Provider: "grok", Name: "xai-a.json"}
 	grokB := cpa.Credential{Provider: "xai", Name: "xai-a.json"}
 	grokC := cpa.Credential{Provider: "xai", Name: "xai-b.json"}

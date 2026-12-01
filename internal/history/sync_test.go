@@ -230,6 +230,8 @@ func TestMergeValidationAndRawIdentity(t *testing.T) {
 		func(r *Record) { r.Account = "not-a-hash" },
 		func(r *Record) { r.Windows[0].Left = 2 },
 		func(r *Record) { r.Windows[0].GroupID = strings.Repeat("g", 129) },
+		func(r *Record) { r.Provider = "xai"; r.Windows = []quota.Window{{ID: "five_hour", Kind: "5h", Left: .8}} },
+		func(r *Record) { r.Provider = "antigravity"; r.Windows = []quota.Window{{ID: "claude-5h", Kind: "5h", Left: .8}} },
 	} {
 		bad := peerSample(now)
 		change(&bad)
@@ -258,5 +260,63 @@ func TestMergeValidationAndRawIdentity(t *testing.T) {
 	final, _ := s.Manifest(now)
 	if !reflect.DeepEqual(before, final) {
 		t.Fatal("rejected imports changed history")
+	}
+}
+
+// TestSyncedFallbackKeysStayRecorderScoped separates unconfirmed Grok/Antigravity files across peers while merging confirmed Antigravity accounts.
+func TestSyncedFallbackKeysStayRecorderScoped(t *testing.T) {
+	now := time.Now().UTC()
+	day := now.Format("2006-01-02")
+	mac, hp := New(t.TempDir()), New(t.TempDir())
+	grok := cpa.Credential{Provider: "xai", Name: "xai-same.json", ID: "xai-same.json"}
+	alias := AccountKey(grok, quota.Result{})
+
+	// Pre-sync local Grok reading on Mac should reconcile with post-sync Mac readings after EnableSync.
+	pre := Record{Account: alias, Alias: alias, Provider: "xai", At: now.Add(-time.Minute), Epoch: "automatic", Every: 300, Windows: []quota.Window{{ID: "weekly", Kind: "week", Left: .9}}}
+	if err := mac.Append(pre); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Store{mac, hp} {
+		if err := s.EnableSync(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	macKey := mac.Key(grok, quota.Result{})
+	hpKey := hp.Key(grok, quota.Result{})
+	if macKey == hpKey || macKey == alias || hpKey == alias {
+		t.Fatalf("unconfirmed Grok keys were not recorder-scoped: mac=%s hp=%s alias=%s", macKey, hpKey, alias)
+	}
+	for _, tc := range []struct {
+		s   *Store
+		key string
+		at  time.Time
+	}{{mac, macKey, now}, {hp, hpKey, now.Add(time.Second)}} {
+		row := Record{Account: tc.key, Alias: alias, Provider: "xai", At: tc.at, Epoch: "automatic", Every: 300, Windows: []quota.Window{{ID: "weekly", Kind: "week", Left: .8}}}
+		if err := tc.s.Append(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remote, err := hp.Day(day, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mac.MergeDay(day, remote, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := mac.Read(now.Add(time.Second))
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+	if rows[0].Account != macKey || rows[1].Account != macKey || rows[2].Account != hpKey {
+		t.Fatalf("Grok peer isolation or pre-sync reconciliation failed: %+v", rows)
+	}
+
+	agConfirmed := cpa.Credential{Provider: "antigravity", Name: "ag.json", Email: "dev@example.com", ProjectID: "proj-1"}
+	if mac.Key(agConfirmed, quota.Result{}) != hp.Key(agConfirmed, quota.Result{}) {
+		t.Fatal("confirmed Antigravity account split across synced recorders")
+	}
+	agUnconfirmed := cpa.Credential{Provider: "antigravity", Name: "ag.json", ProjectID: "proj-1"}
+	if mac.Key(agUnconfirmed, quota.Result{}) == hp.Key(agUnconfirmed, quota.Result{}) {
+		t.Fatal("unconfirmed Antigravity credential merged across synced recorders")
 	}
 }

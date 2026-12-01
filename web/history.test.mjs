@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildAccounts, buildSeries, resetMarkers, rangeStart, supportsWindow} from './history.mjs';
+import {buildAccounts, buildSeries, isAccountStale, resetMarkers, rangeStart, supportsWindow} from './history.mjs';
 
 test('Today starts at midnight IST, including across the UTC date boundary', () => {
   assert.equal(new Date(rangeStart(Date.parse('2026-11-12T05:45:00Z'),'today')).toISOString(),'2026-11-11T18:30:00.000Z');
@@ -82,7 +82,7 @@ test('reset markers keep reported times and collapse drift without inferring a r
   assert.deepEqual(resetMarkers(series,Date.parse('2026-11-10T06:00:00Z'),Date.parse('2026-11-10T08:00:00Z')),[]);
 });
 
-test('antigravity and grok series connect without plan while still breaking on plan changes', () => {
+test('antigravity and grok series tolerate missing supplemental plans and break on real plan changes', () => {
   const grokRow = (minute, left, extra = {}) => ({
     account: 'g1', provider: 'xai', at: new Date(Date.UTC(2026,10,10,0,minute)).toISOString(),
     epoch: 'automatic', every_s: 300,
@@ -93,19 +93,61 @@ test('antigravity and grok series connect without plan while still breaking on p
   assert.equal(grokSeries.segments.length, 1);
   assert.ok(Math.abs(grokSeries.drop - 30) < .001);
 
-  const planChange = buildSeries([grokRow(0, 1), grokRow(5, .85, {plan:'SuperGrok'})], 'week');
-  assert.equal(planChange.segments.length, 2);
-  assert.equal(planChange.drop, 0);
+  // known -> missing -> same known stays unbroken; known -> missing -> different known breaks
+  const transientMissing = buildSeries([
+    grokRow(0, 1, {plan:'SuperGrok'}),
+    grokRow(5, .9),
+    grokRow(10, .8, {plan:'SuperGrok'}),
+  ], 'week');
+  assert.equal(transientMissing.segments.length, 1);
+  assert.ok(Math.abs(transientMissing.drop - 20) < .001);
+
+  const realChange = buildSeries([
+    grokRow(0, 1, {plan:'SuperGrok'}),
+    grokRow(5, .9),
+    grokRow(10, .8, {plan:'SuperGrok Heavy'}),
+  ], 'week');
+  assert.equal(realChange.segments.length, 2);
+  assert.ok(Math.abs(realChange.drop - 10) < .001);
 
   const agRow = (minute, left, extra = {}) => ({
     account: 'ag1', provider: 'antigravity', at: new Date(Date.UTC(2026,10,10,0,minute)).toISOString(),
     epoch: 'automatic', every_s: 300,
-    windows: [{id:'gemini-5h', kind:'5h', left, reset_at:'2026-11-10T05:00:00Z'}],
+    windows: [{id:'gemini-5h', group_id:'g1', kind:'5h', left, reset_at:'2026-11-10T05:00:00Z'}],
     ...extra,
   });
-  const agSeries = buildSeries([agRow(0, .9), agRow(5, .6)], '5h');
+  const agSeries = buildSeries([agRow(0, .9, {plan:'Pro'}), agRow(5, .75), agRow(10, .6, {plan:'Pro'})], '5h');
   assert.equal(agSeries.segments.length, 1);
   assert.ok(Math.abs(agSeries.drop - 30) < .001);
+
+  // Duplicate gemini-5h bucket ID across multiple groups selects tightest and avoids false drain on group switch
+  const multiGroup = buildSeries([
+    {
+      account: 'ag1', provider: 'antigravity', at: new Date(Date.UTC(2026,10,10,0,0)).toISOString(),
+      epoch: 'automatic', every_s: 300, plan: 'Pro',
+      windows: [
+        {id:'gemini-5h', group_id:'group-a', kind:'5h', left:.8, reset_at:'2026-11-10T05:00:00Z'},
+        {id:'gemini-5h', group_id:'group-b', kind:'5h', left:.25, reset_at:'2026-11-10T05:00:00Z'},
+      ],
+    },
+    {
+      account: 'ag1', provider: 'antigravity', at: new Date(Date.UTC(2026,10,10,0,5)).toISOString(),
+      epoch: 'automatic', every_s: 300, plan: 'Pro',
+      windows: [
+        {id:'gemini-5h', group_id:'group-a', kind:'5h', left:.25, reset_at:'2026-11-10T05:00:00Z'},
+      ],
+    },
+  ], '5h');
+  assert.equal(multiGroup.observations[0].window.left, .25);
+  assert.equal(multiGroup.segments.length, 2);
+  assert.equal(multiGroup.drop, 0);
+
+  // Grok freshness on 5h view respects weekly reset expiry
+  const now = Date.UTC(2026, 10, 10, 0, 10);
+  const freshGrok = buildAccounts([grokRow(8, .9, {windows:[{id:'weekly', kind:'week', left:.9, reset_at: new Date(now + 3600000).toISOString()}]})], [{key:'g1', provider:'xai', label:'xai'}], '5h')[0];
+  const expiredGrok = buildAccounts([grokRow(8, .9, {windows:[{id:'weekly', kind:'week', left:.9, reset_at: new Date(now - 60000).toISOString()}]})], [{key:'g1', provider:'xai', label:'xai'}], '5h')[0];
+  assert.equal(isAccountStale(freshGrok, '5h', now, 300), false);
+  assert.equal(isAccountStale(expiredGrok, '5h', now, 300), true);
 
   assert.equal(supportsWindow('xai', '5h'), false);
   assert.equal(supportsWindow('xai', 'week'), true);

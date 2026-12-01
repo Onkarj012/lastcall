@@ -70,9 +70,17 @@ func unconfirmedKey(origin, alias string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// unconfirmed recognizes both legacy and recorder-scoped Claude fallback identities.
+// unconfirmed recognizes both legacy and recorder-scoped fallback identities.
 func unconfirmed(r Record) bool {
-	return r.Provider == "claude" && r.Alias != "" && (r.Account == r.Alias || r.Account == unconfirmedKey(r.Origin, r.Alias))
+	if r.Alias == "" {
+		return false
+	}
+	switch r.Provider {
+	case "claude", "antigravity", "xai":
+		return r.Account == r.Alias || r.Account == unconfirmedKey(r.Origin, r.Alias)
+	default:
+		return false
+	}
 }
 
 // localOrigins attributes older source-less rows to this recorder without changing their account keys.
@@ -230,7 +238,7 @@ func validPeerRecord(r Record) bool {
 		return false
 	}
 	for _, w := range r.Windows {
-		if (w.Kind != "5h" && w.Kind != "week") || w.Left < 0 || w.Left > 1 || len(w.ID) > 128 || len(w.GroupID) > 128 || len(w.Group) > 128 || len(w.Name) > 128 {
+		if !TrackedWindow(r.Provider, w) || w.Left < 0 || w.Left > 1 || len(w.ID) > 128 || len(w.GroupID) > 128 || len(w.Group) > 128 || len(w.Name) > 128 {
 			return false
 		}
 	}

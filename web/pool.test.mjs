@@ -127,4 +127,15 @@ test('antigravity and grok pools connect, bridge, and project without a plan fie
   const gapped = buildPool([grokRow(0, .9), grokRow(5, 0, {failure:'fetch_failed'}), grokRow(30, .7)], [{key:'g'}], 'week', origin + 30*60000, 300);
   assert.equal(gapped.segments.length, 2);
   assert.equal(gapped.bridges.length, 1);
+
+  // Transient missing supplemental plan keeps 15-minute forecast unbroken; real plan change breaks it
+  const transient = [0,5,10,15,20].map(m => grokRow(m, 1 - m * 0.01, m === 10 ? {} : {plan:'SuperGrok'}));
+  const transientPool = buildPool(transient, [{key:'g'}], 'week', origin + 20*60000, 300);
+  assert.equal(transientPool.segments.length, 1);
+  assert.ok(transientPool.projection.length > 1);
+
+  const changed = [0,5,10,15,20].map(m => grokRow(m, 1 - m * 0.01, m < 10 ? {plan:'SuperGrok'} : m === 10 ? {} : {plan:'SuperGrok Heavy'}));
+  const changedPool = buildPool(changed, [{key:'g'}], 'week', origin + 20*60000, 300);
+  assert.equal(changedPool.segments.length, 2);
+  assert.equal(changedPool.projection.length, 0);
 });

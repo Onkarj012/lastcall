@@ -71,7 +71,35 @@ func credProvider(c cpa.Credential) string {
 	return quota.Provider(c.Type)
 }
 
-// Key reuses a confirmed identity when a later profile call is unavailable.
+// TrackedWindow reports whether a quota window belongs in history for a canonical provider.
+func TrackedWindow(provider string, w quota.Window) bool {
+	switch provider {
+	case "claude", "codex":
+		return w.Kind == "5h" || w.Kind == "week"
+	case "antigravity":
+		return (w.ID == "gemini-5h" && w.Kind == "5h") || (w.ID == "gemini-weekly" && w.Kind == "week")
+	case "xai":
+		return w.Kind == "week"
+	default:
+		return false
+	}
+}
+
+// ConfirmedIdentity reports whether AccountKey identifies a shared provider account across recorders.
+func ConfirmedIdentity(c cpa.Credential, r quota.Result) bool {
+	switch credProvider(c) {
+	case "claude":
+		return strings.TrimSpace(c.Email) != "" && r.AccountScope != ""
+	case "codex":
+		return c.IDToken != nil && c.IDToken.ChatGPTAccountID != ""
+	case "antigravity":
+		return strings.TrimSpace(c.Email) != "" && c.ProjectID != ""
+	default:
+		return false
+	}
+}
+
+// Key reuses a confirmed identity when a later profile call is unavailable and scopes unconfirmed keys to this recorder.
 func (s *Store) Key(c cpa.Credential, r quota.Result) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -79,12 +107,25 @@ func (s *Store) Key(c cpa.Credential, r quota.Result) string {
 	alias := AccountKey(c, quota.Result{})
 	cacheKey := recorderAlias(s.origin, alias)
 	key := AccountKey(c, r)
-	if r.AccountScope == "" || p == "claude" && key == alias {
+	if p == "claude" {
+		if r.AccountScope == "" || key == alias {
+			if known := s.keys[cacheKey]; known != "" {
+				return known
+			}
+			return unconfirmedKey(s.origin, alias)
+		}
+		s.keys[cacheKey] = key
+		return key
+	}
+	if p == "antigravity" || p == "xai" {
+		if !ConfirmedIdentity(c, r) {
+			return unconfirmedKey(s.origin, alias)
+		}
+		return key
+	}
+	if r.AccountScope == "" {
 		if known := s.keys[cacheKey]; known != "" {
 			return known
-		}
-		if p == "claude" {
-			return unconfirmedKey(s.origin, alias)
 		}
 	}
 	s.keys[cacheKey] = key
@@ -105,8 +146,12 @@ func AccountKey(c cpa.Credential, r quota.Result) string {
 			// Without organization scope, do not merge separate credentials by email alone.
 			identity += "\x00unconfirmed\x00" + c.Name
 		}
-	} else if p == "antigravity" && strings.TrimSpace(c.Email) != "" && c.ProjectID != "" {
-		identity = "email\x00" + strings.ToLower(strings.TrimSpace(c.Email)) + "\x00" + c.ProjectID
+	} else if p == "antigravity" {
+		if strings.TrimSpace(c.Email) != "" && c.ProjectID != "" {
+			identity = "email\x00" + strings.ToLower(strings.TrimSpace(c.Email)) + "\x00" + c.ProjectID
+		} else if c.ProjectID != "" {
+			identity += "\x00" + c.ProjectID
+		}
 	}
 	sum := sha256.Sum256([]byte(p + "\x00" + identity))
 	return hex.EncodeToString(sum[:])
