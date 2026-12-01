@@ -124,6 +124,36 @@ func TestAccountIdentity(t *testing.T) {
 	if AccountKey(c, quota.Result{}) == key {
 		t.Fatal("Codex accounts merged")
 	}
+	ag := cpa.Credential{Provider: "antigravity", Name: "ag-one.json", Email: " USER@EXAMPLE.COM ", ProjectID: "proj-1"}
+	agKey := AccountKey(ag, quota.Result{})
+	ag.Name = "ag-two.json"
+	ag.Email = "user@example.com"
+	if AccountKey(ag, quota.Result{}) != agKey {
+		t.Fatal("Antigravity alias split confirmed email+project")
+	}
+	ag.ProjectID = "proj-2"
+	if AccountKey(ag, quota.Result{}) == agKey {
+		t.Fatal("Antigravity projects merged")
+	}
+	agNoProj := cpa.Credential{Provider: "antigravity", Name: "ag-a.json", Email: "user@example.com"}
+	agNoProj2 := cpa.Credential{Provider: "antigravity", Name: "ag-b.json", Email: "user@example.com"}
+	if AccountKey(agNoProj, quota.Result{}) == AccountKey(agNoProj2, quota.Result{}) {
+		t.Fatal("Antigravity credentials without project_id merged")
+	}
+	agNoEmail1 := cpa.Credential{Provider: "antigravity", Name: "ag-same.json", ProjectID: "proj-1"}
+	agNoEmail2 := cpa.Credential{Provider: "antigravity", Name: "ag-same.json", ProjectID: "proj-2"}
+	if AccountKey(agNoEmail1, quota.Result{}) == AccountKey(agNoEmail2, quota.Result{}) {
+		t.Fatal("Antigravity credentials without email merged different projects")
+	}
+	grokA := cpa.Credential{Provider: "grok", Name: "xai-a.json"}
+	grokB := cpa.Credential{Provider: "xai", Name: "xai-a.json"}
+	grokC := cpa.Credential{Provider: "xai", Name: "xai-b.json"}
+	if AccountKey(grokA, quota.Result{}) != AccountKey(grokB, quota.Result{}) {
+		t.Fatal("Grok provider alias changed account key")
+	}
+	if AccountKey(grokA, quota.Result{}) == AccountKey(grokC, quota.Result{}) {
+		t.Fatal("distinct Grok credentials merged")
+	}
 }
 
 // TestWriteFailure leaves an actionable status without exposing filesystem details.

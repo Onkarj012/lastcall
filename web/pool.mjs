@@ -1,11 +1,11 @@
-import {comparable} from './history.mjs';
+import {carryPlan, comparable, samePlan, sameWindow, selectWindow} from './history.mjs';
 
 const HOUR = 3600000;
 const WINDOW_MS = {'5h':5*HOUR,'week':7*24*HOUR};
 
 // bridgeable requires matching identities and a known allowance period across missing polls.
 function bridgeable(a, b) {
-  if (!a || !b || a.row.account !== b.row.account || !a.row.plan || a.row.plan !== b.row.plan || a.row.epoch !== b.row.epoch || !a.window.id || a.window.id !== b.window.id) return false;
+  if (!a || !b || a.row.account !== b.row.account || !samePlan(a, b) || a.row.epoch !== b.row.epoch || !sameWindow(a, b)) return false;
   const first = Date.parse(a.window.reset_at), last = Date.parse(b.window.reset_at);
   const tolerance = a.window.reset_estimated || b.window.reset_estimated ? 120000 : 1000;
   return Number.isFinite(first) && Number.isFinite(last) && Math.abs(first-last)<=tolerance && b.time<Math.min(first,last);
@@ -13,12 +13,12 @@ function bridgeable(a, b) {
 
 // readPoint validates one saved row for the requested measured window.
 function readPoint(row, kind) {
-  const window = row.windows?.find(item => item.kind === kind);
+  const window = selectWindow(row, kind);
   const time = Date.parse(row.at);
   if (row.failure || !window || window.inferred || !Number.isFinite(time) || !Number.isFinite(window.left) || window.left < 0 || window.left > 1) return null;
   const reset = window.reset_at ? Date.parse(window.reset_at) : NaN;
   if (Number.isFinite(reset) && time >= reset) return null;
-  return {row,window,time};
+  return {row,window,time,knownPlan:row.plan || ''};
 }
 
 // fresh checks whether a saved state is recent enough for a complete total.
@@ -28,7 +28,7 @@ function fresh(point, time, everySeconds) {
 
 // samePeriod permits an observed reset to join while keeping other changes separate.
 function samePeriod(previous, current) {
-  if (!previous || !current || previous.row.account !== current.row.account || previous.row.epoch !== current.row.epoch || previous.row.plan !== current.row.plan || !current.row.plan || previous.window.id !== current.window.id || !current.window.id) return false;
+  if (!previous || !current || previous.row.account !== current.row.account || previous.row.epoch !== current.row.epoch || !samePlan(previous, current) || !sameWindow(previous, current)) return false;
   if (previous === current) return true;
   const gap = current.time-previous.time;
   const tolerance = Math.max(75000, Math.max(previous.row.every_s || 0,current.row.every_s || 0)*1500);
@@ -46,7 +46,8 @@ function trailingPoints(rows, account, kind, now) {
   for (const row of accountRows) {
     const point = readPoint(row,kind);
     if (!point || point.time > now) { run = []; continue; }
-    if (run.length && !comparable(run.at(-1),point)) run = [];
+    if (run.length && comparable(run.at(-1),point)) carryPlan(run.at(-1),point);
+    else run = [];
     run.push(point);
   }
   return run.filter(point=>point.time>=now-HOUR);
@@ -87,7 +88,11 @@ export function buildPool(rows, accounts, kind, now, everySeconds) {
       if (!point) {
         states.delete(row.account);
         invalid = true;
-      } else states.set(row.account,point);
+      } else {
+        const prev = states.get(row.account);
+        if (prev && samePeriod(prev, point)) carryPlan(prev, point);
+        states.set(row.account,point);
+      }
     }
     if (invalid) {
       previousSnapshot = null;

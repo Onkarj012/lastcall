@@ -109,3 +109,45 @@ test('gaps bridge known pool endpoints only within matching allowance periods', 
     assert.deepEqual(buildPool([...before,...changed],accounts,'5h',origin+30*60000,300).bridges,[]);
   }
 });
+
+test('antigravity and grok pools connect, bridge, and project without a plan field', () => {
+  const grokRow = (minute, left, extra = {}) => ({
+    account: 'g', provider: 'xai', at: new Date(origin + minute*60000).toISOString(),
+    epoch: 'automatic', every_s: 300,
+    windows: [{id:'weekly', kind:'week', left, reset_at: new Date(origin + 7*24*3600000).toISOString()}],
+    ...extra,
+  });
+  const rows = [0,5,10,15,20].map(m => grokRow(m, 1 - m * 0.01));
+  const pool = buildPool(rows, [{key:'g'}], 'week', origin + 20*60000, 300);
+  assert.equal(pool.segments.length, 1);
+  assert.equal(pool.complete, true);
+  assert.ok(pool.projection.length > 1);
+  assert.ok(pool.rate > 0);
+
+  const gapped = buildPool([grokRow(0, .9), grokRow(5, 0, {failure:'fetch_failed'}), grokRow(30, .7)], [{key:'g'}], 'week', origin + 30*60000, 300);
+  assert.equal(gapped.segments.length, 2);
+  assert.equal(gapped.bridges.length, 1);
+
+  // Transient missing supplemental plan keeps 15-minute forecast unbroken; real plan change breaks it
+  const transient = [0,5,10,15,20].map(m => grokRow(m, 1 - m * 0.01, m === 10 ? {} : {plan:'SuperGrok'}));
+  const transientPool = buildPool(transient, [{key:'g'}], 'week', origin + 20*60000, 300);
+  assert.equal(transientPool.segments.length, 1);
+  assert.ok(transientPool.projection.length > 1);
+
+  const changed = [0,5,10,15,20].map(m => grokRow(m, 1 - m * 0.01, m < 10 ? {plan:'SuperGrok'} : m === 10 ? {} : {plan:'SuperGrok Heavy'}));
+  const changedPool = buildPool(changed, [{key:'g'}], 'week', origin + 20*60000, 300);
+  assert.equal(changedPool.segments.length, 2);
+  assert.equal(changedPool.projection.length, 0);
+
+  // An expired Antigravity bucket must not cause buildPool to discard a valid bucket in the same poll
+  const agPool = buildPool([{
+    account: 'ag', provider: 'antigravity', at: new Date(origin + 60*60000).toISOString(),
+    epoch: 'automatic', every_s: 300, plan: 'Pro',
+    windows: [
+      {id:'gemini-5h', group_id:'expired', kind:'5h', left:.1, reset_at: new Date(origin + 30*60000).toISOString()},
+      {id:'gemini-5h', group_id:'active', kind:'5h', left:.7, reset_at: new Date(origin + 5*3600000).toISOString()},
+    ],
+  }], [{key:'ag'}], '5h', origin + 60*60000, 300);
+  assert.equal(agPool.complete, true);
+  assert.equal(agPool.latest.value, 70);
+});

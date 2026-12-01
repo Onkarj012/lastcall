@@ -100,7 +100,7 @@ func (s *Server) refreshCreds(ctx context.Context) {
 		return
 	}
 	sort.SliceStable(creds, func(i, j int) bool {
-		pi, pj := quota.Provider(creds[i].Provider), quota.Provider(creds[j].Provider)
+		pi, pj := quota.Provider(firstNonEmpty(creds[i].Provider, creds[i].Type)), quota.Provider(firstNonEmpty(creds[j].Provider, creds[j].Type))
 		if pi != pj {
 			return pi < pj
 		}
@@ -169,7 +169,7 @@ func (s *Server) refreshQuota(ctx context.Context) {
 	var wg sync.WaitGroup
 	swept := 0
 	for _, c := range creds {
-		if c.Disabled || c.RuntimeOnly || !quota.Supported(c.Provider) {
+		if c.Disabled || c.RuntimeOnly || !quota.Supported(firstNonEmpty(c.Provider, c.Type)) {
 			continue
 		}
 		swept++

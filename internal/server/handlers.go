@@ -70,7 +70,7 @@ func (s *Server) snapshot() snapshot {
 			Label:  firstNonEmpty(c.Email, c.Label, strings.TrimSuffix(c.Name, ".json")),
 			Status: c.Status, StatusMessage: c.StatusMessage, Disabled: c.Disabled, Unavailable: c.Unavailable,
 			NextRetryAfter: c.NextRetryAfter, Priority: c.Priority, Success: c.Success, Failed: c.Failed,
-			Recent: c.RecentRequests, Supported: quota.Supported(c.Provider),
+			Recent: c.RecentRequests, Supported: quota.Supported(firstNonEmpty(c.Provider, c.Type)),
 		}
 		if r, ok := s.quota[c.Name]; ok {
 			r := r

@@ -489,7 +489,7 @@ func xai(ctx context.Context, c Caller, cred cpa.Credential) (Result, error) {
 			// xAI omits zero-valued fields (protobuf JSON), so a weekly period with no
 			// creditUsagePercent means nothing used yet. Seen live 2026-10-02.
 			used, _ := num(b.CreditUsagePercent)
-			r.Windows = append(r.Windows, Window{Name: "Weekly", Kind: "week", Left: usedToLeft(used), ResetAt: instant(b.CurrentPeriod.End)})
+			r.Windows = append(r.Windows, Window{ID: "weekly", Name: "Weekly", Kind: "week", Left: usedToLeft(used), ResetAt: instant(b.CurrentPeriod.End)})
 		}
 		for _, p := range b.ProductUsage {
 			if used, ok := num(p.UsagePercent); ok && p.Product != "" {
@@ -502,7 +502,7 @@ func xai(ctx context.Context, c Caller, cred cpa.Credential) (Result, error) {
 		limit, okL := num(b.MonthlyLimit)
 		used, okU := num(b.Used)
 		if okL && okU && limit > 0 {
-			r.Windows = append(r.Windows, Window{Name: "Monthly", Kind: "month", Left: clamp01(1 - minF(used, limit)/limit), ResetAt: instant(b.BillingPeriodEnd)})
+			r.Windows = append(r.Windows, Window{ID: "monthly", Name: "Monthly", Kind: "month", Left: clamp01(1 - minF(used, limit)/limit), ResetAt: instant(b.BillingPeriodEnd)})
 			switch {
 			case limit >= 150000:
 				r.Plan = "SuperGrok Heavy"

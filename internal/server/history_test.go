@@ -354,3 +354,138 @@ func TestDuplicateDisableKeepsSharedAccountFresh(t *testing.T) {
 		t.Fatalf("last disabled login did not leave a gap: rows=%+v err=%v", rows, err)
 	}
 }
+
+// TestAntigravityAndGrokHistoryRecordsAndFilters covers Antigravity Gemini filtering, Grok weekly recording, and API filtering.
+func TestAntigravityAndGrokHistoryRecordsAndFilters(t *testing.T) {
+	s, _, _ := testServer(t)
+	now := time.Now().Add(-time.Minute)
+	reset5h := now.Add(4 * time.Hour)
+	resetWk := now.Add(72 * time.Hour)
+
+	ag := cpa.Credential{Name: "ag.json", Provider: "antigravity", Email: "dev@example.com", ProjectID: "proj-1"}
+	grok := cpa.Credential{Name: "xai-1.json", Provider: "xai", Label: "xai"}
+	cursor := cpa.Credential{Name: "cursor-1.json", Provider: "cursor", Label: "cursor"}
+	s.creds = []cpa.Credential{ag, grok, cursor}
+
+	s.recordQuota(ag, quota.Result{
+		At:   now,
+		Plan: "Google AI Pro",
+		Windows: []quota.Window{
+			{ID: "claude-5h", Kind: "5h", Left: .2, ResetAt: &reset5h},
+			{ID: "gemini-5h", Kind: "5h", Left: .75, ResetAt: &reset5h},
+			{ID: "claude-week", Kind: "week", Left: .3, ResetAt: &resetWk},
+			{ID: "gemini-weekly", Kind: "week", Left: .9, ResetAt: &resetWk},
+		},
+	})
+	s.recordQuota(grok, quota.Result{
+		At: now,
+		Windows: []quota.Window{
+			{ID: "weekly", Name: "Weekly", Kind: "week", Left: .85, ResetAt: &resetWk},
+			{ID: "monthly", Name: "Monthly", Kind: "month", Left: .95, ResetAt: &resetWk},
+		},
+	})
+	s.recordQuota(cursor, quota.Result{At: now, Windows: []quota.Window{{ID: "c", Kind: "5h", Left: .5}}})
+
+	rows, err := s.History.Read(time.Now())
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("expected 2 recorded rows (antigravity + xai), got %d err=%v", len(rows), err)
+	}
+	if rows[0].Provider != "antigravity" || len(rows[0].Windows) != 2 || rows[0].Windows[0].ID != "gemini-5h" || rows[0].Windows[1].ID != "gemini-weekly" {
+		t.Fatalf("antigravity windows not filtered to primary Gemini limits: %+v", rows[0])
+	}
+	if rows[1].Provider != "xai" || len(rows[1].Windows) != 1 || rows[1].Windows[0].ID != "weekly" || rows[1].Windows[0].Kind != "week" {
+		t.Fatalf("unexpected xai history record: %+v", rows[1])
+	}
+
+	for _, tc := range []struct {
+		account  string
+		records  int
+		selected int
+	}{
+		{"all", 2, 2},
+		{"antigravity", 1, 1},
+		{"xai", 1, 1},
+	} {
+		w := httptest.NewRecorder()
+		s.getHistory(w, httptest.NewRequest("GET", "/api/history?account="+tc.account, nil))
+		var got struct {
+			Records  []history.Record
+			Selected []historyAccount
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Records) != tc.records || len(got.Selected) != tc.selected {
+			t.Fatalf("account=%s: got records=%d selected=%d", tc.account, len(got.Records), len(got.Selected))
+		}
+	}
+
+	ag.Disabled = true
+	s.recordAvailability(ag, []cpa.Credential{ag, grok})
+	grok.Disabled = true
+	s.recordAvailability(grok, []cpa.Credential{ag, grok})
+	rows, err = s.History.Read(time.Now())
+	if err != nil || len(rows) != 4 || rows[2].Failure != "account_disabled" || rows[3].Failure != "account_disabled" {
+		t.Fatalf("disabled gaps not recorded for antigravity/xai: %+v err=%v", rows, err)
+	}
+}
+
+// TestTypeOnlyCredentialPollsAndRecordsHistory ensures credentials whose provider is only set in Type are swept and recorded.
+func TestTypeOnlyCredentialPollsAndRecordsHistory(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req cpa.APICallRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		body := `{"currentPeriod":{"type":"WEEKLY","end":"2026-12-08T00:00:00Z"},"creditUsagePercent":20}`
+		json.NewEncoder(w).Encode(cpa.APICallResponse{StatusCode: 200, Body: body})
+	}))
+	defer fake.Close()
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	os.WriteFile(key, []byte("fixture-only"), 0600)
+	st, err := state.Open(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(fake.URL, cpa.New(fake.URL, key), st, 5*time.Minute)
+	s.History = history.New(filepath.Join(dir, "history"))
+	s.creds = []cpa.Credential{{Name: "grok-type-only.json", AuthIndex: "2", Type: "grok"}}
+
+	s.refreshQuota(context.Background())
+
+	snap := s.snapshot()
+	if len(snap.Accounts) != 1 || snap.Accounts[0].Provider != "xai" || !snap.Accounts[0].Supported || snap.Accounts[0].Quota == nil {
+		t.Fatalf("type-only credential not supported or polled in snapshot: %+v", snap.Accounts)
+	}
+	rows, err := s.History.Read(time.Now())
+	if err != nil || len(rows) != 1 || rows[0].Provider != "xai" || len(rows[0].Windows) != 1 || rows[0].Windows[0].ID != "weekly" {
+		t.Fatalf("type-only credential did not record history: rows=%+v err=%v", rows, err)
+	}
+}
+
+// TestAntigravityWindowCapPreservesSyncCompatibility caps recorded Gemini windows at MaxRecordWindows while keeping the tightest active reading.
+func TestAntigravityWindowCapPreservesSyncCompatibility(t *testing.T) {
+	s, _, _ := testServer(t)
+	now := time.Now().UTC().Add(-time.Minute)
+	reset := now.Add(4 * time.Hour)
+	ag := cpa.Credential{Name: "ag.json", Provider: "antigravity", Email: "dev@example.com", ProjectID: "proj-1"}
+	var wins []quota.Window
+	for i := range 9 {
+		left := 0.9 - float64(i)*0.05
+		if i == 8 {
+			left = 0.15 // tightest window is past index 7
+		}
+		wins = append(wins, quota.Window{ID: "gemini-5h", GroupID: string(rune('a' + i)), Kind: "5h", Left: left, ResetAt: &reset})
+	}
+	s.recordQuota(ag, quota.Result{At: now, Plan: "Pro", Windows: wins})
+	rows, err := s.History.Read(time.Now().UTC())
+	if err != nil || len(rows) != 1 || len(rows[0].Windows) != history.MaxRecordWindows {
+		t.Fatalf("expected %d capped windows, got rows=%+v err=%v", history.MaxRecordWindows, rows, err)
+	}
+	if rows[0].Windows[0].Left != 0.15 {
+		t.Fatalf("tightest active window was not preserved: %+v", rows[0].Windows)
+	}
+	peer := history.New(t.TempDir())
+	if _, err := peer.MergeDay(now.Format("2006-01-02"), rows, time.Now().UTC()); err != nil {
+		t.Fatalf("capped row rejected by peer MergeDay: %v", err)
+	}
+}
