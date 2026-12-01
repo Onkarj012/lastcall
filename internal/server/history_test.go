@@ -429,3 +429,35 @@ func TestAntigravityAndGrokHistoryRecordsAndFilters(t *testing.T) {
 		t.Fatalf("disabled gaps not recorded for antigravity/xai: %+v err=%v", rows, err)
 	}
 }
+
+// TestTypeOnlyCredentialPollsAndRecordsHistory ensures credentials whose provider is only set in Type are swept and recorded.
+func TestTypeOnlyCredentialPollsAndRecordsHistory(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req cpa.APICallRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		body := `{"currentPeriod":{"type":"WEEKLY","end":"2026-12-08T00:00:00Z"},"creditUsagePercent":20}`
+		json.NewEncoder(w).Encode(cpa.APICallResponse{StatusCode: 200, Body: body})
+	}))
+	defer fake.Close()
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	os.WriteFile(key, []byte("fixture-only"), 0600)
+	st, err := state.Open(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(fake.URL, cpa.New(fake.URL, key), st, 5*time.Minute)
+	s.History = history.New(filepath.Join(dir, "history"))
+	s.creds = []cpa.Credential{{Name: "grok-type-only.json", AuthIndex: "2", Type: "grok"}}
+
+	s.refreshQuota(context.Background())
+
+	snap := s.snapshot()
+	if len(snap.Accounts) != 1 || snap.Accounts[0].Provider != "xai" || !snap.Accounts[0].Supported || snap.Accounts[0].Quota == nil {
+		t.Fatalf("type-only credential not supported or polled in snapshot: %+v", snap.Accounts)
+	}
+	rows, err := s.History.Read(time.Now())
+	if err != nil || len(rows) != 1 || rows[0].Provider != "xai" || len(rows[0].Windows) != 1 || rows[0].Windows[0].ID != "weekly" {
+		t.Fatalf("type-only credential did not record history: rows=%+v err=%v", rows, err)
+	}
+}
