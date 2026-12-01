@@ -19,7 +19,7 @@ and the full panel stays at `/management.html`.
   Timed pauses survive restarts. Disable and enable stay until you change them.
 - **Banked resets.** Claude grants and Codex reset credits show their count; the popup lists each one with
   its expiry and can spend one (with a confirm).
-- **Quota history.** A separate `/history` page automatically saves Claude and Codex allowance readings. Watch Claude and Codex accounts together, with 5-hour and weekly readings from today, 7 days, or 30 days.
+- **Quota history.** A separate `/history` page automatically saves Claude, Codex, Antigravity (Gemini), and Grok (weekly) allowance readings. Watch each provider's pool together, with 5-hour and weekly readings from today, 7 days, or 30 days.
 - **Accounts.** Add a login, reconnect the same account, replace it with a different account, or remove a saved login. Replacement keeps the old login until the new identity is verified and you confirm it. Removing a login keeps recorded history.
 - **Antigravity.** The compact card shows Gemini's 5-hour and weekly remaining allowance. Other reported groups stay out of the dashboard. Missing Gemini limits show a warning and are not assumed to be full.
 
@@ -88,10 +88,10 @@ An AI agent can pause, disable or enable an account from a shell with `lastcall 
 
 ## Quota history
 
-Open **History** from the dashboard. The default view starts at midnight IST today, with one Claude pool and one Codex pool. Each shows
+Open **History** from the dashboard. The default view starts at midnight IST today, with one pool per active tracked provider (Claude, Codex, Antigravity Gemini limits, and Grok weekly limits). Each shows
 the sum of remaining account percentages, such as 183% of 200% for two accounts, and a filled history chart.
 Each account contributes up to 100%; plan multipliers are not assumed. Open an account row for exact
-readings and measured drain. Claude and Codex remain separate pools. Lastcall automatically saves fresh results from existing quota
+readings and measured drain. Providers remain separate pools. Lastcall automatically saves fresh results from existing quota
 polls, including the fetch after spending a reset. Recording runs while the service is running, even
 when the History page is closed. Viewing history makes no provider calls. It keeps unchanged readings and safe failure markers, without saving upstream error bodies or credentials.
 

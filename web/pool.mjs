@@ -1,11 +1,11 @@
-import {comparable} from './history.mjs';
+import {comparable, samePlan} from './history.mjs';
 
 const HOUR = 3600000;
 const WINDOW_MS = {'5h':5*HOUR,'week':7*24*HOUR};
 
 // bridgeable requires matching identities and a known allowance period across missing polls.
 function bridgeable(a, b) {
-  if (!a || !b || a.row.account !== b.row.account || !a.row.plan || a.row.plan !== b.row.plan || a.row.epoch !== b.row.epoch || !a.window.id || a.window.id !== b.window.id) return false;
+  if (!a || !b || a.row.account !== b.row.account || !samePlan(a, b) || a.row.epoch !== b.row.epoch || !a.window.id || a.window.id !== b.window.id) return false;
   const first = Date.parse(a.window.reset_at), last = Date.parse(b.window.reset_at);
   const tolerance = a.window.reset_estimated || b.window.reset_estimated ? 120000 : 1000;
   return Number.isFinite(first) && Number.isFinite(last) && Math.abs(first-last)<=tolerance && b.time<Math.min(first,last);
@@ -28,7 +28,7 @@ function fresh(point, time, everySeconds) {
 
 // samePeriod permits an observed reset to join while keeping other changes separate.
 function samePeriod(previous, current) {
-  if (!previous || !current || previous.row.account !== current.row.account || previous.row.epoch !== current.row.epoch || previous.row.plan !== current.row.plan || !current.row.plan || previous.window.id !== current.window.id || !current.window.id) return false;
+  if (!previous || !current || previous.row.account !== current.row.account || previous.row.epoch !== current.row.epoch || !samePlan(previous, current) || previous.window.id !== current.window.id || !current.window.id) return false;
   if (previous === current) return true;
   const gap = current.time-previous.time;
   const tolerance = Math.max(75000, Math.max(previous.row.every_s || 0,current.row.every_s || 0)*1500);

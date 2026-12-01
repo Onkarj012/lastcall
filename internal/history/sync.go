@@ -218,14 +218,19 @@ func observationBytes(rows []Record) (int, error) {
 
 // validPeerRecord bounds peer metadata and admits only the fields used by quota history.
 func validPeerRecord(r Record) bool {
-	if !validKey(r.Account) || r.Origin != "" && !validKey(r.Origin) || r.Alias != "" && !validKey(r.Alias) || (r.Provider != "claude" && r.Provider != "codex") || r.At.IsZero() || r.Every < 0 || len(r.Epoch) > 128 || len(r.Plan) > 128 || len(r.Windows) > 8 {
+	switch r.Provider {
+	case "claude", "codex", "antigravity", "xai":
+	default:
+		return false
+	}
+	if !validKey(r.Account) || r.Origin != "" && !validKey(r.Origin) || r.Alias != "" && !validKey(r.Alias) || r.At.IsZero() || r.Every < 0 || len(r.Epoch) > 128 || len(r.Plan) > 128 || len(r.Windows) > 8 {
 		return false
 	}
 	if r.Failure != "" && r.Failure != "fetch_failed" && r.Failure != "account_disabled" {
 		return false
 	}
 	for _, w := range r.Windows {
-		if (w.Kind != "5h" && w.Kind != "week") || w.Left < 0 || w.Left > 1 || len(w.ID) > 128 || len(w.Name) > 128 {
+		if (w.Kind != "5h" && w.Kind != "week") || w.Left < 0 || w.Left > 1 || len(w.ID) > 128 || len(w.GroupID) > 128 || len(w.Group) > 128 || len(w.Name) > 128 {
 			return false
 		}
 	}

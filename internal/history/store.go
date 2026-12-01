@@ -64,18 +64,26 @@ func New(dir string) *Store {
 	return s
 }
 
+func credProvider(c cpa.Credential) string {
+	if c.Provider != "" {
+		return quota.Provider(c.Provider)
+	}
+	return quota.Provider(c.Type)
+}
+
 // Key reuses a confirmed identity when a later profile call is unavailable.
 func (s *Store) Key(c cpa.Credential, r quota.Result) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	p := credProvider(c)
 	alias := AccountKey(c, quota.Result{})
 	cacheKey := recorderAlias(s.origin, alias)
 	key := AccountKey(c, r)
-	if r.AccountScope == "" || quota.Provider(c.Provider) == "claude" && key == alias {
+	if r.AccountScope == "" || p == "claude" && key == alias {
 		if known := s.keys[cacheKey]; known != "" {
 			return known
 		}
-		if quota.Provider(c.Provider) == "claude" {
+		if p == "claude" {
 			return unconfirmedKey(s.origin, alias)
 		}
 	}
@@ -85,7 +93,7 @@ func (s *Store) Key(c cpa.Credential, r quota.Result) string {
 
 // AccountKey groups confirmed accounts while keeping unknown identities separate.
 func AccountKey(c cpa.Credential, r quota.Result) string {
-	p := quota.Provider(c.Provider)
+	p := credProvider(c)
 	identity := "credential\x00" + c.Name + "\x00" + c.ID + "\x00" + strings.ToLower(strings.TrimSpace(c.Email))
 	if p == "codex" && c.IDToken != nil && c.IDToken.ChatGPTAccountID != "" {
 		identity = "account\x00" + c.IDToken.ChatGPTAccountID
@@ -97,6 +105,8 @@ func AccountKey(c cpa.Credential, r quota.Result) string {
 			// Without organization scope, do not merge separate credentials by email alone.
 			identity += "\x00unconfirmed\x00" + c.Name
 		}
+	} else if p == "antigravity" && strings.TrimSpace(c.Email) != "" && c.ProjectID != "" {
+		identity = "email\x00" + strings.ToLower(strings.TrimSpace(c.Email)) + "\x00" + c.ProjectID
 	}
 	sum := sha256.Sum256([]byte(p + "\x00" + identity))
 	return hex.EncodeToString(sum[:])

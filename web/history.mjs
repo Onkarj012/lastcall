@@ -23,9 +23,16 @@ export function comparable(a, b) {
   return Number.isFinite(ra) && Number.isFinite(rb) && Math.abs(ra-rb) <= tolerance && b.time < Math.min(ra, rb);
 }
 
+// samePlan requires matching plans; Claude and Codex also require a known plan.
+export function samePlan(a, b) {
+  const pa = a.row.plan || '', pb = b.row.plan || '';
+  if (pa !== pb) return false;
+  return pa !== '' || a.row.provider === 'antigravity' || a.row.provider === 'xai';
+}
+
 // adjacent identifies nearby measurements from the same recording session and plan.
 function adjacent(a, b) {
-  if (!a || !b || a.row.account !== b.row.account || a.row.epoch !== b.row.epoch || a.row.plan !== b.row.plan || !a.row.plan || a.window.id !== b.window.id || !a.window.id) return false;
+  if (!a || !b || a.row.account !== b.row.account || a.row.epoch !== b.row.epoch || !samePlan(a, b) || a.window.id !== b.window.id || !a.window.id) return false;
   const gap = b.time-a.time;
   return gap > 0 && gap <= Math.max(75000, Math.max(a.row.every_s, b.row.every_s) * 1500);
 }
@@ -64,7 +71,16 @@ export function buildSeries(rows, kind) {
 export function buildAccounts(rows, accounts, kind) {
   const grouped = new Map(accounts.map(account => [account.key, []]));
   for (const row of rows) grouped.get(row.account)?.push(row);
-  return accounts.map((account, index) => ({...account, color:account.provider === 'codex' ? ['#85aaf2','#b5cafd','#6397c4'][index % 3] : ['#cc785c','#efb19a','#d39965'][index % 3], series:buildSeries(grouped.get(account.key).sort((a,b) => Date.parse(a.at)-Date.parse(b.at)),kind)}));
+  const palettes = {
+    claude: ['#cc785c','#efb19a','#d39965'],
+    codex: ['#85aaf2','#b5cafd','#6397c4'],
+    antigravity: ['#56ca80','#8fdcaa','#3da663'],
+    xai: ['#9b94ee','#c3beff','#7b73d6'],
+  };
+  return accounts.map((account, index) => {
+    const palette = palettes[account.provider] || palettes.claude;
+    return {...account, color:palette[index % palette.length], series:buildSeries(grouped.get(account.key).sort((a,b) => Date.parse(a.at)-Date.parse(b.at)),kind)};
+  });
 }
 
 // resetMarkers keeps reported reset times inside the chart without multiplying estimated timestamps.
@@ -91,7 +107,15 @@ async function api(path) {
   return result;
 }
 
-const PROVIDERS = {claude:{name:'Claude', color:'#ed987b', logo:'claude'}, codex:{name:'Codex', color:'#8cb4fa', logo:'openai'}};
+const PROVIDERS = {
+  claude: {name:'Claude', color:'#ed987b', logo:'claude', windows:['5h','week']},
+  codex: {name:'Codex', color:'#8cb4fa', logo:'openai', windows:['5h','week']},
+  antigravity: {name:'Antigravity', color:'#56ca80', logo:'antigravity', windows:['5h','week']},
+  xai: {name:'Grok', color:'#9b94ee', logo:'xai', windows:['week']},
+};
+const PROVIDER_ORDER = ['claude','codex','antigravity','xai'];
+const providerName = provider => PROVIDERS[provider]?.name || provider;
+export const supportsWindow = (provider, kind) => (PROVIDERS[provider]?.windows || ['5h','week']).includes(kind);
 const IST_OFFSET = 5.5*HOUR, DAY = 24*HOUR;
 const istFormat = options => new Intl.DateTimeFormat('en-IN', {timeZone:'Asia/Kolkata', hourCycle:'h23', ...options});
 
@@ -153,7 +177,8 @@ function startPage() {
   }
 
   // poolNote says why a total is missing, stale or projected, and stays empty for a healthy total.
-  function poolNote({pool, forecast}, now) {
+  function poolNote({provider, name, pool, forecast}, now) {
+    if (!pool.latest && !supportsWindow(provider, kind)) return ['', `${name} tracks weekly limits only. Switch to Weekly to inspect it.`];
     if (!pool.latest) return ['warn', 'No complete reading in this range. A total needs a fresh reading from every account.'];
     if (!pool.complete) return ['warn', `Some accounts have no fresh reading. This is the last complete total, from ${ago(now-pool.latest.time)} ago.`];
     if (forecast) return ['', `Forecast: ${Number(pool.rate.toFixed(1))}% per hour from the last hour of readings, with a full refill at each reported reset. Real limits can differ.`];
@@ -163,11 +188,13 @@ function startPage() {
 
   // accountRows lists each account's latest balance so the pool can be traced to its parts.
   function accountRows(provider, groups, now) {
+    const supported = supportsWindow(provider, kind);
     return groups.filter(g => g.provider === provider).map(g => {
       const latest = g.series.observations.filter(p => p.measured).at(-1);
       const lastPoll = g.series.observations.at(-1);
-      const stale = !lastPoll?.measured || !latest || now-latest.time > Math.max(300, data.quota_every_s*2)*1000;
-      const key = escapeHTML(g.key), plan = [latest?.row.plan, stale ? 'stale' : ''].filter(Boolean).join(' · ');
+      const stale = supported && (!lastPoll?.measured || !latest || now-latest.time > Math.max(300, data.quota_every_s*2)*1000);
+      const latestPlan = latest?.row.plan || lastPoll?.row.plan || '';
+      const key = escapeHTML(g.key), plan = [latestPlan, stale ? 'stale' : ''].filter(Boolean).join(' · ');
       return `<li><button type="button" data-account="${key}" data-focus="account-${key}" title="Open ${escapeHTML(g.label)} chart"><span class="acct-name">${escapeHTML(g.label)}${plan ? `<small>${escapeHTML(plan)}</small>` : ''}</span><span class="meter" aria-hidden="true"><i style="width:${latest ? latest.window.left*100 : 0}%"></i></span><b${stale ? ' class="stale"' : ''}>${latest ? percent(latest.window.left) : '—'}</b><span class="chev" aria-hidden="true">›</span></button></li>`;
     }).join('');
   }
@@ -178,7 +205,8 @@ function startPage() {
     const state = !latest ? 'empty' : pool.complete ? 'live' : 'stale';
     const icon = window.LOGOS?.[logo], note = poolNote(model, now);
     const keys = `<span class="key recorded"><i></i>Recorded</span>${pool.bridges.length ? '<span class="key bridge"><i></i>Gap estimate</span>' : ''}${forecast ? '<span class="key projected"><i></i>Projected</span>' : ''}`;
-    return `<article class="pool-card" data-provider="${provider}" data-state="${state}" style="--pool-color:${color}" aria-labelledby="pool-title-${provider}"><header><h2 id="pool-title-${provider}"><span class="provider-mark" aria-hidden="true">${icon ? `<svg viewBox="0 0 24 24" fill="currentColor">${icon}</svg>` : ''}</span>${name}</h2><span class="count">${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'}</span>${state === 'stale' ? '<span class="chip">Stale</span>' : ''}</header><p class="pool-balance"><b>${latest ? `${Number(latest.value.toFixed(1))}%` : '—'}</b><span>of ${pool.capacity}%</span></p><p class="pool-caption">${windowName()} remaining · ${latest ? escapeHTML(stamp(latest.time)) : 'no complete reading'}</p><div class="pool-graph"></div><div class="pool-legend">${keys}</div>${note ? `<p class="pool-note" data-tone="${note[0]}">${note[1]}</p>` : ''}<ul class="pool-accounts" aria-label="${name} accounts">${accountRows(provider, groups, now)}</ul></article>`;
+    const caption = !latest && !supportsWindow(provider, kind) ? 'Weekly limit only' : `${windowName()} remaining · ${latest ? escapeHTML(stamp(latest.time)) : 'no complete reading'}`;
+    return `<article class="pool-card" data-provider="${provider}" data-state="${state}" style="--pool-color:${color}" aria-labelledby="pool-title-${provider}"><header><h2 id="pool-title-${provider}"><span class="provider-mark" aria-hidden="true">${icon ? `<svg viewBox="0 0 24 24" fill="currentColor">${icon}</svg>` : ''}</span>${name}</h2><span class="count">${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'}</span>${state === 'stale' ? '<span class="chip">Stale</span>' : ''}</header><p class="pool-balance"><b>${latest ? `${Number(latest.value.toFixed(1))}%` : '—'}</b><span>of ${pool.capacity}%</span></p><p class="pool-caption">${caption}</p><div class="pool-graph"></div><div class="pool-legend">${keys}</div>${note ? `<p class="pool-note" data-tone="${note[0]}">${note[1]}</p>` : ''}<ul class="pool-accounts" aria-label="${name} accounts">${accountRows(provider, groups, now)}</ul></article>`;
   }
 
   // poolChart draws recorded readings, gap estimates, the forecast and the Now marker at the card's real width.
@@ -209,7 +237,8 @@ function startPage() {
     const projected = forecast ? `<rect class="forecast-zone" x="${x(now)}" y="${top}" width="${right-x(now)}" height="${bottom-top}"/><text class="muted-note" x="${x(now)+20}" y="${top-14}">Forecast</text><polyline class="pool-projected" points="${points(pool.projection)}" fill="none" stroke="${color}" stroke-width="2.5" stroke-dasharray="7 6" stroke-linejoin="round"/>${refills}` : '';
     const dot = latest ? `<circle cx="${x(latest.time)}" cy="${y(latest.value)}" r="5.5" fill="${pool.complete ? color : '#0f0f0f'}" stroke="${pool.complete ? '#0f0f0f' : color}" stroke-width="${pool.complete ? 3 : 2.5}"/>` : '';
     const label = latest ? `${Number(latest.value.toFixed(1))} percent of ${pool.capacity} percent` : 'no complete reading';
-    const markup = `<svg viewBox="0 0 ${width} ${height}" role="img" tabindex="0" data-focus="chart-${provider}" aria-label="${name} pooled ${windowName().toLowerCase()} remaining allowance, ${label}. Use left and right arrow keys to inspect readings."><defs><linearGradient id="fill-${provider}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${color}" stop-opacity=".3"/><stop offset="100%" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>${grid}${ticks}${blank}${recorded}${bridges}${projected}${jumpLabels}<line class="now-line" x1="${x(now)}" x2="${x(now)}" y1="${top-8}" y2="${bottom+6}"/><text class="now-label" x="${x(now)}" y="${top-14}" text-anchor="${right-x(now) < 18 ? 'end' : 'middle'}">Now</text>${dot}<g class="pool-cursor" visibility="hidden"><line y1="${top}" y2="${bottom}"/><circle r="5" fill="${color}" stroke="#0f0f0f" stroke-width="2"/></g></svg>${latest ? '' : '<p class="pool-empty">No complete pool readings in this range</p>'}<output class="chart-tooltip" hidden></output>`;
+    const emptyMsg = !supportsWindow(provider, kind) ? 'Weekly limit only · switch to Weekly' : 'No complete pool readings in this range';
+    const markup = `<svg viewBox="0 0 ${width} ${height}" role="img" tabindex="0" data-focus="chart-${provider}" aria-label="${name} pooled ${windowName().toLowerCase()} remaining allowance, ${label}. Use left and right arrow keys to inspect readings."><defs><linearGradient id="fill-${provider}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${color}" stop-opacity=".3"/><stop offset="100%" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>${grid}${ticks}${blank}${recorded}${bridges}${projected}${jumpLabels}<line class="now-line" x1="${x(now)}" x2="${x(now)}" y1="${top-8}" y2="${bottom+6}"/><text class="now-label" x="${x(now)}" y="${top-14}" text-anchor="${right-x(now) < 18 ? 'end' : 'middle'}">Now</text>${dot}<g class="pool-cursor" visibility="hidden"><line y1="${top}" y2="${bottom}"/><circle r="5" fill="${color}" stroke="#0f0f0f" stroke-width="2"/></g></svg>${latest ? '' : `<p class="pool-empty">${emptyMsg}</p>`}<output class="chart-tooltip" hidden></output>`;
     return {markup, x, y, width};
   }
 
@@ -251,7 +280,7 @@ function startPage() {
   // drawPools renders one card per provider and keeps keyboard focus where it was.
   function drawPools(choices, groups) {
     const now = Date.parse(data.now), focused = $('pools').contains(document.activeElement) ? document.activeElement.dataset.focus : '';
-    const models = ['claude','codex'].filter(provider => choices.some(a => a.provider === provider)).map(provider => {
+    const models = PROVIDER_ORDER.filter(provider => choices.some(a => a.provider === provider)).map(provider => {
       const accounts = choices.filter(a => a.provider === provider);
       const pool = buildPool(data.records.filter(r => r.provider === provider), accounts, kind, now, data.quota_every_s);
       return {provider, accounts, pool, forecast:$('projection').checked && pool.projection.length > 1, ...PROVIDERS[provider]};
@@ -287,7 +316,7 @@ function startPage() {
     const change = point.delta === null ? 'No comparable previous reading' : `${point.delta > 0 ? '+' : ''}${point.delta.toFixed(1)} pp since previous reading`;
     const reset = point.window.reset_at ? `${point.window.reset_estimated ? 'Estimated' : 'Reported'} reset ${stamp(point.window.reset_at)}` : 'Reset time not reported';
     $('cursor-dot').setAttribute('fill',point.group.color);
-    tooltip.innerHTML = `<span>${point.group.provider === 'codex' ? 'Codex' : 'Claude'} · ${escapeHTML(point.group.label)}</span><b style="color:${point.group.color}">${percent(point.window.left)} left</b><span>${escapeHTML(stamp(point.row.at))}</span><span>${escapeHTML(change)}</span><small>${escapeHTML(reset)}</small>`;
+    tooltip.innerHTML = `<span>${escapeHTML(providerName(point.group.provider))} · ${escapeHTML(point.group.label)}</span><b style="color:${point.group.color}">${percent(point.window.left)} left</b><span>${escapeHTML(stamp(point.row.at))}</span><span>${escapeHTML(change)}</span><small>${escapeHTML(reset)}</small>`;
     tooltip.style.setProperty('--tooltip-x', `${x+20}px`);
     tooltip.hidden = false;
   }
@@ -324,13 +353,13 @@ function startPage() {
     $('archived-accounts').innerHTML = archived.map(a => `<li><button type="button" data-account="${escapeHTML(a.key)}" data-focus="account-${escapeHTML(a.key)}"><span class="acct-name">${escapeHTML(PROVIDERS[a.provider]?.name || a.provider)} · ${escapeHTML(a.label)}</span><span class="chevron" aria-hidden="true">›</span></button></li>`).join('');
     const choices = data.selected || data.accounts.filter(a => account === 'all' || account === a.provider || account === a.key);
     const groups = buildAccounts(data.records, data.accounts, kind).filter(group => choices.some(choice => choice.key === group.key)).map(g => ({...g, color:PROVIDERS[g.provider]?.color || g.color}));
-    const combined = ['all','claude','codex'].includes(account) && choices.length > 0;
+    const combined = (account === 'all' || PROVIDER_ORDER.includes(account)) && choices.length > 0;
     const series = combined ? {observations:groups.flatMap(g => g.series.observations).sort((a,b) => a.time-b.time), compared:0, drop:0, increase:0} : groups[0]?.series || buildSeries([],kind);
     setView(combined ? 'pools' : data.accounts.length ? 'detail' : 'status');
     $('detail').style.setProperty('--series', PROVIDERS[selected?.provider]?.color || PROVIDERS.claude.color);
     if (combined) drawPools(choices, groups);
     const measured = series.observations.filter(p => p.measured), latest = measured.at(-1);
-    $('detail-name').textContent = selected ? `${PROVIDERS[selected.provider]?.name || 'Claude'} · ${selected.label}` : '';
+    $('detail-name').textContent = selected ? `${providerName(selected.provider)} · ${selected.label}` : '';
     $('remaining').textContent = latest ? percent(latest.window.left) : '—';
     $('latest-time').textContent = latest ? stamp(latest.row.at) : 'No saved reading';
     $('account-detail').textContent = latest?.row.plan || '';
@@ -338,7 +367,11 @@ function startPage() {
     const excluded = series.observations.length-measured.length;
     $('coverage').textContent = `${excluded ? `${excluded} polls without a measured value. ` : ''}Gaps are unobserved. Lines stop at the last reading.`;
     const lastPoll = data.records.at(-1), failed = !!lastPoll?.failure && lastPoll.failure !== 'account_disabled';
-    const stale = groups.some(g => { const p = g.series.observations.at(-1); return !p || p.row.failure || !p.measured || Date.parse(data.now)-p.time>Math.max(300,data.quota_every_s*2)*1000; });
+    const stale = groups.some(g => {
+      const p = g.series.observations.at(-1);
+      if (!p || p.row.failure || Date.parse(data.now)-p.time>Math.max(300,data.quota_every_s*2)*1000) return true;
+      return supportsWindow(g.provider, kind) ? !p.measured : !p.row.windows?.some(w => !w.inferred && Number.isFinite(w.left) && w.left >= 0 && w.left <= 1);
+    });
     const error = data.read_error || data.status.error;
     $('recording-status').dataset.health = error ? 'error' : failed || stale ? 'warning' : !lastPoll ? 'waiting' : 'ok';
     $('health-text').textContent = error ? 'History needs attention' : failed ? 'Latest poll failed' : stale ? 'Waiting for a fresh reading' : !lastPoll ? 'Waiting for the first reading' : 'Recording automatically';
@@ -346,7 +379,8 @@ function startPage() {
     $('empty').hidden = !!measured.length;
     if (!measured.length) {
       const noAccounts = !data.accounts.length;
-      $('empty').innerHTML = `<span class="empty-mark" aria-hidden="true">···</span><h3>${data.read_error ? 'History unavailable' : noAccounts ? 'No accounts yet' : 'Waiting for readings'}</h3><p>${data.read_error ? 'Check the history file error above.' : noAccounts ? '<a href="/">Add a Claude or Codex account</a> to start saving usage history.' : 'History saves automatically after each quota poll. Try a longer range for older readings.'}</p>`;
+      const unsupported = !combined && selected && !supportsWindow(selected.provider, kind);
+      $('empty').innerHTML = `<span class="empty-mark" aria-hidden="true">···</span><h3>${data.read_error ? 'History unavailable' : noAccounts ? 'No accounts yet' : unsupported ? 'Weekly limit only' : 'Waiting for readings'}</h3><p>${data.read_error ? 'Check the history file error above.' : noAccounts ? '<a href="/">Add a supported account</a> to start saving usage history.' : unsupported ? `${escapeHTML(providerName(selected.provider))} tracks weekly limits only. Switch to Weekly above to inspect saved readings.` : 'History saves automatically after each quota poll. Try a longer range for older readings.'}</p>`;
       chartPoints = []; hideInspection();
       $('reset-legend').hidden = true;
     } else if (!combined) drawChart(groups);
@@ -362,7 +396,7 @@ function startPage() {
       const note = p.row.failure === 'account_disabled' ? 'Account disabled; recording gap' : p.row.failure ? 'Poll failed' : !p.window ? 'Window not reported' : p.window.inferred ? 'Inferred; excluded from chart' : 'Measured';
       const change = p.delta === null ? '—' : `${p.delta > 0 ? '+' : ''}${p.delta.toFixed(1)} pp`;
       const owner = choices.find(a => a.key === p.row.account);
-      return `<tr><td>${escapeHTML(owner ? `${owner.provider === 'codex' ? 'Codex' : 'Claude'} · ${owner.label}` : 'Saved account')}</td><td>${escapeHTML(stamp(p.row.at))}</td><td>${p.measured ? percent(p.window.left) : '—'}</td><td>${change}</td><td>${escapeHTML(p.window?.reset_at ? `${p.window.reset_estimated ? '~ ' : ''}${stamp(p.window.reset_at)}` : 'Unknown')}</td><td>${note}</td></tr>`;
+      return `<tr><td>${escapeHTML(owner ? `${providerName(owner.provider)} · ${owner.label}` : 'Saved account')}</td><td>${escapeHTML(stamp(p.row.at))}</td><td>${p.measured ? percent(p.window.left) : '—'}</td><td>${change}</td><td>${escapeHTML(p.window?.reset_at ? `${p.window.reset_estimated ? '~ ' : ''}${stamp(p.window.reset_at)}` : 'Unknown')}</td><td>${note}</td></tr>`;
     }).join('') || '<tr><td colspan="6">No saved polls in this range.</td></tr>';
     if (refocus) { [...document.querySelectorAll('[data-focus], #back')].find(el => el.matches(refocus))?.focus(); refocus = ''; }
   }

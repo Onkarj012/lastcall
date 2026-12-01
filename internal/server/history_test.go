@@ -354,3 +354,78 @@ func TestDuplicateDisableKeepsSharedAccountFresh(t *testing.T) {
 		t.Fatalf("last disabled login did not leave a gap: rows=%+v err=%v", rows, err)
 	}
 }
+
+// TestAntigravityAndGrokHistoryRecordsAndFilters covers Antigravity Gemini filtering, Grok weekly recording, and API filtering.
+func TestAntigravityAndGrokHistoryRecordsAndFilters(t *testing.T) {
+	s, _, _ := testServer(t)
+	now := time.Now().Add(-time.Minute)
+	reset5h := now.Add(4 * time.Hour)
+	resetWk := now.Add(72 * time.Hour)
+
+	ag := cpa.Credential{Name: "ag.json", Provider: "antigravity", Email: "dev@example.com", ProjectID: "proj-1"}
+	grok := cpa.Credential{Name: "xai-1.json", Provider: "xai", Label: "xai"}
+	cursor := cpa.Credential{Name: "cursor-1.json", Provider: "cursor", Label: "cursor"}
+	s.creds = []cpa.Credential{ag, grok, cursor}
+
+	s.recordQuota(ag, quota.Result{
+		At:   now,
+		Plan: "Google AI Pro",
+		Windows: []quota.Window{
+			{ID: "claude-5h", Kind: "5h", Left: .2, ResetAt: &reset5h},
+			{ID: "gemini-5h", Kind: "5h", Left: .75, ResetAt: &reset5h},
+			{ID: "claude-week", Kind: "week", Left: .3, ResetAt: &resetWk},
+			{ID: "gemini-weekly", Kind: "week", Left: .9, ResetAt: &resetWk},
+		},
+	})
+	s.recordQuota(grok, quota.Result{
+		At: now,
+		Windows: []quota.Window{
+			{ID: "weekly", Name: "Weekly", Kind: "week", Left: .85, ResetAt: &resetWk},
+			{ID: "monthly", Name: "Monthly", Kind: "month", Left: .95, ResetAt: &resetWk},
+		},
+	})
+	s.recordQuota(cursor, quota.Result{At: now, Windows: []quota.Window{{ID: "c", Kind: "5h", Left: .5}}})
+
+	rows, err := s.History.Read(time.Now())
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("expected 2 recorded rows (antigravity + xai), got %d err=%v", len(rows), err)
+	}
+	if rows[0].Provider != "antigravity" || len(rows[0].Windows) != 2 || rows[0].Windows[0].ID != "gemini-5h" || rows[0].Windows[1].ID != "gemini-weekly" {
+		t.Fatalf("antigravity windows not filtered to primary Gemini limits: %+v", rows[0])
+	}
+	if rows[1].Provider != "xai" || len(rows[1].Windows) != 1 || rows[1].Windows[0].ID != "weekly" || rows[1].Windows[0].Kind != "week" {
+		t.Fatalf("unexpected xai history record: %+v", rows[1])
+	}
+
+	for _, tc := range []struct {
+		account  string
+		records  int
+		selected int
+	}{
+		{"all", 2, 2},
+		{"antigravity", 1, 1},
+		{"xai", 1, 1},
+	} {
+		w := httptest.NewRecorder()
+		s.getHistory(w, httptest.NewRequest("GET", "/api/history?account="+tc.account, nil))
+		var got struct {
+			Records  []history.Record
+			Selected []historyAccount
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Records) != tc.records || len(got.Selected) != tc.selected {
+			t.Fatalf("account=%s: got records=%d selected=%d", tc.account, len(got.Records), len(got.Selected))
+		}
+	}
+
+	ag.Disabled = true
+	s.recordAvailability(ag, []cpa.Credential{ag, grok})
+	grok.Disabled = true
+	s.recordAvailability(grok, []cpa.Credential{ag, grok})
+	rows, err = s.History.Read(time.Now())
+	if err != nil || len(rows) != 4 || rows[2].Failure != "account_disabled" || rows[3].Failure != "account_disabled" {
+		t.Fatalf("disabled gaps not recorded for antigravity/xai: %+v err=%v", rows, err)
+	}
+}

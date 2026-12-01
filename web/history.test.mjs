@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildAccounts, buildSeries, resetMarkers, rangeStart} from './history.mjs';
+import {buildAccounts, buildSeries, resetMarkers, rangeStart, supportsWindow} from './history.mjs';
 
 test('Today starts at midnight IST, including across the UTC date boundary', () => {
   assert.equal(new Date(rangeStart(Date.parse('2026-11-12T05:45:00Z'),'today')).toISOString(),'2026-11-11T18:30:00.000Z');
@@ -80,4 +80,35 @@ test('reset markers keep reported times and collapse drift without inferring a r
   const markers = resetMarkers(series,Date.parse('2026-11-10T00:00:00Z'),Date.parse('2026-11-10T06:30:00Z'));
   assert.deepEqual(markers,[{time:Date.parse('2026-11-10T05:00:00Z'),estimated:false}]);
   assert.deepEqual(resetMarkers(series,Date.parse('2026-11-10T06:00:00Z'),Date.parse('2026-11-10T08:00:00Z')),[]);
+});
+
+test('antigravity and grok series connect without plan while still breaking on plan changes', () => {
+  const grokRow = (minute, left, extra = {}) => ({
+    account: 'g1', provider: 'xai', at: new Date(Date.UTC(2026,10,10,0,minute)).toISOString(),
+    epoch: 'automatic', every_s: 300,
+    windows: [{id:'weekly', kind:'week', left, reset_at:'2026-11-17T00:00:00Z'}],
+    ...extra,
+  });
+  const grokSeries = buildSeries([grokRow(0, 1), grokRow(5, .85), grokRow(10, .7)], 'week');
+  assert.equal(grokSeries.segments.length, 1);
+  assert.ok(Math.abs(grokSeries.drop - 30) < .001);
+
+  const planChange = buildSeries([grokRow(0, 1), grokRow(5, .85, {plan:'SuperGrok'})], 'week');
+  assert.equal(planChange.segments.length, 2);
+  assert.equal(planChange.drop, 0);
+
+  const agRow = (minute, left, extra = {}) => ({
+    account: 'ag1', provider: 'antigravity', at: new Date(Date.UTC(2026,10,10,0,minute)).toISOString(),
+    epoch: 'automatic', every_s: 300,
+    windows: [{id:'gemini-5h', kind:'5h', left, reset_at:'2026-11-10T05:00:00Z'}],
+    ...extra,
+  });
+  const agSeries = buildSeries([agRow(0, .9), agRow(5, .6)], '5h');
+  assert.equal(agSeries.segments.length, 1);
+  assert.ok(Math.abs(agSeries.drop - 30) < .001);
+
+  assert.equal(supportsWindow('xai', '5h'), false);
+  assert.equal(supportsWindow('xai', 'week'), true);
+  assert.equal(supportsWindow('antigravity', '5h'), true);
+  assert.equal(supportsWindow('antigravity', 'week'), true);
 });

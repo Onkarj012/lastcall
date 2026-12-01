@@ -1,4 +1,4 @@
-.history-page { --card: #0f0f0f; --card-line: #222; --claude: #ed987b; --codex: #8cb4fa; display: flex; flex-direction: column; background: #060606; min-height: 100dvh; }
+.history-page { --card: #0f0f0f; --card-line: #222; --claude: #ed987b; --codex: #8cb4fa; --antigravity: #56ca80; --xai: #9b94ee; display: flex; flex-direction: column; background: #060606; min-height: 100dvh; }
 .local-note { color: var(--mute); font: 11px var(--mono); }
 [hidden] { display: none !important; }
 

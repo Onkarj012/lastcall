@@ -224,14 +224,29 @@ func TestMergeValidationAndRawIdentity(t *testing.T) {
 		func(r *Record) { r.At = now.AddDate(0, 0, -31) },
 		func(r *Record) { r.At = now.Add(10 * time.Minute) },
 		func(r *Record) { r.Version = 2 },
+		func(r *Record) { r.Provider = "cursor" },
+		func(r *Record) { r.Provider = "grok" },
 		func(r *Record) { r.Failure = "upstream secret body" },
 		func(r *Record) { r.Account = "not-a-hash" },
 		func(r *Record) { r.Windows[0].Left = 2 },
+		func(r *Record) { r.Windows[0].GroupID = strings.Repeat("g", 129) },
 	} {
 		bad := peerSample(now)
 		change(&bad)
 		if _, err := s.MergeDay(day, []Record{r, bad}, now); err == nil {
 			t.Fatal("accepted invalid record")
+		}
+	}
+	for _, provider := range []string{"antigravity", "xai"} {
+		good := peerSample(now.Add(time.Second))
+		good.Provider = provider
+		if provider == "xai" {
+			good.Windows = []quota.Window{{ID: "weekly", Kind: "week", Left: .8}}
+		} else {
+			good.Windows = []quota.Window{{ID: "gemini-5h", GroupID: "gemini", Group: "Gemini", Kind: "5h", Left: .7}}
+		}
+		if _, err := New(t.TempDir()).MergeDay(day, []Record{good}, now.Add(time.Second)); err != nil {
+			t.Fatalf("rejected valid %s peer record: %v", provider, err)
 		}
 	}
 	if _, err := s.MergeDay("../../outside", nil, now); err == nil {

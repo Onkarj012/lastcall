@@ -33,3 +33,15 @@ func TestCodexMeasurementProvenance(t *testing.T) {
 		}
 	}
 }
+
+// TestXaiWindowsHaveStableIDs ensures Grok weekly and monthly windows can be tracked in history.
+func TestXaiWindowsHaveStableIDs(t *testing.T) {
+	body := `{"currentPeriod":{"type":"WEEKLY","end":"2026-12-08T00:00:00Z"},"creditUsagePercent":25,"monthlyLimit":20000,"used":5000,"billingPeriodEnd":"2026-12-31T00:00:00Z"}`
+	r := Fetch(context.Background(), fixtureCaller(body), cpa.Credential{Provider: "xai"})
+	if r.Error != "" || len(r.Windows) != 2 {
+		t.Fatalf("unexpected xai result: %+v", r)
+	}
+	if r.Windows[0].ID != "weekly" || r.Windows[0].Kind != "week" || r.Windows[1].ID != "monthly" || r.Windows[1].Kind != "month" {
+		t.Fatalf("unexpected xai windows: %+v", r.Windows)
+	}
+}

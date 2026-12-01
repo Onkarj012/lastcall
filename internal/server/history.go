@@ -30,8 +30,8 @@ func (s *Server) fetchQuota(ctx context.Context, c cpa.Credential) quota.Result 
 func (s *Server) recordQuota(c cpa.Credential, r quota.Result) {
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
-	p := quota.Provider(c.Provider)
-	if s.History == nil || s.historyDisabled[c.Name] || (p != "claude" && p != "codex") {
+	p := quota.Provider(firstNonEmpty(c.Provider, c.Type))
+	if s.History == nil || s.historyDisabled[c.Name] || !quota.Supported(p) {
 		return
 	}
 	alias := history.AccountKey(c, quota.Result{})
@@ -40,6 +40,9 @@ func (s *Server) recordQuota(c cpa.Credential, r quota.Result) {
 		row.Failure = "fetch_failed"
 	} else {
 		for _, w := range r.Windows {
+			if p == "antigravity" && w.ID != "gemini-5h" && w.ID != "gemini-weekly" {
+				continue
+			}
 			if w.Kind == "5h" || w.Kind == "week" {
 				row.Windows = append(row.Windows, w)
 			}
@@ -52,8 +55,8 @@ func (s *Server) recordQuota(c cpa.Credential, r quota.Result) {
 func (s *Server) recordAvailability(c cpa.Credential, peers []cpa.Credential) {
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
-	p := quota.Provider(c.Provider)
-	if s.History == nil || c.RuntimeOnly || (p != "claude" && p != "codex") {
+	p := quota.Provider(firstNonEmpty(c.Provider, c.Type))
+	if s.History == nil || c.RuntimeOnly || !quota.Supported(p) {
 		return
 	}
 	if s.historyDisabled == nil {
@@ -108,8 +111,8 @@ func (s *Server) getHistory(w http.ResponseWriter, r *http.Request) {
 	seen := map[string]bool{}
 	s.mu.Lock()
 	for _, c := range s.creds {
-		p := quota.Provider(c.Provider)
-		if p != "claude" && p != "codex" {
+		p := quota.Provider(firstNonEmpty(c.Provider, c.Type))
+		if !quota.Supported(p) {
 			continue
 		}
 		result := s.quota[c.Name]
