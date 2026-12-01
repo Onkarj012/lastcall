@@ -76,7 +76,7 @@ func unconfirmed(r Record) bool {
 		return false
 	}
 	switch r.Provider {
-	case "claude", "antigravity", "xai":
+	case "claude", "xai":
 		return r.Account == r.Alias || r.Account == unconfirmedKey(r.Origin, r.Alias)
 	default:
 		return false
@@ -231,7 +231,7 @@ func validPeerRecord(r Record) bool {
 	default:
 		return false
 	}
-	if !validKey(r.Account) || r.Origin != "" && !validKey(r.Origin) || r.Alias != "" && !validKey(r.Alias) || r.At.IsZero() || r.Every < 0 || len(r.Epoch) > 128 || len(r.Plan) > 128 || len(r.Windows) > 8 {
+	if !validKey(r.Account) || r.Origin != "" && !validKey(r.Origin) || r.Alias != "" && !validKey(r.Alias) || r.At.IsZero() || r.Every < 0 || len(r.Epoch) > 128 || len(r.Plan) > 128 || len(r.Windows) > MaxRecordWindows {
 		return false
 	}
 	if r.Failure != "" && r.Failure != "fetch_failed" && r.Failure != "account_disabled" {

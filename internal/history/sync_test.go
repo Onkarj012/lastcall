@@ -312,8 +312,18 @@ func TestSyncedFallbackKeysStayRecorderScoped(t *testing.T) {
 	}
 
 	agConfirmed := cpa.Credential{Provider: "antigravity", Name: "ag.json", Email: "dev@example.com", ProjectID: "proj-1"}
-	if mac.Key(agConfirmed, quota.Result{}) != hp.Key(agConfirmed, quota.Result{}) {
+	agKey := AccountKey(agConfirmed, quota.Result{})
+	if mac.Key(agConfirmed, quota.Result{}) != agKey || hp.Key(agConfirmed, quota.Result{}) != agKey {
 		t.Fatal("confirmed Antigravity account split across synced recorders")
+	}
+	// Legacy confirmed Antigravity rows that stored Alias == Account must stay on the shared key after sync is enabled.
+	legacyAG := Record{Account: agKey, Alias: agKey, Provider: "antigravity", At: now.Add(2 * time.Second), Epoch: "automatic", Every: 300, Windows: []quota.Window{{ID: "gemini-5h", Kind: "5h", Left: .7}}}
+	if err := mac.Append(legacyAG); err != nil {
+		t.Fatal(err)
+	}
+	agRows, err := mac.Read(now.Add(2 * time.Second))
+	if err != nil || agRows[len(agRows)-1].Account != agKey {
+		t.Fatalf("legacy confirmed Antigravity row was rewritten: rows=%+v err=%v", agRows, err)
 	}
 	agUnconfirmed := cpa.Credential{Provider: "antigravity", Name: "ag.json", ProjectID: "proj-1"}
 	if mac.Key(agUnconfirmed, quota.Result{}) == hp.Key(agUnconfirmed, quota.Result{}) {

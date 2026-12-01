@@ -138,4 +138,16 @@ test('antigravity and grok pools connect, bridge, and project without a plan fie
   const changedPool = buildPool(changed, [{key:'g'}], 'week', origin + 20*60000, 300);
   assert.equal(changedPool.segments.length, 2);
   assert.equal(changedPool.projection.length, 0);
+
+  // An expired Antigravity bucket must not cause buildPool to discard a valid bucket in the same poll
+  const agPool = buildPool([{
+    account: 'ag', provider: 'antigravity', at: new Date(origin + 60*60000).toISOString(),
+    epoch: 'automatic', every_s: 300, plan: 'Pro',
+    windows: [
+      {id:'gemini-5h', group_id:'expired', kind:'5h', left:.1, reset_at: new Date(origin + 30*60000).toISOString()},
+      {id:'gemini-5h', group_id:'active', kind:'5h', left:.7, reset_at: new Date(origin + 5*3600000).toISOString()},
+    ],
+  }], [{key:'ag'}], '5h', origin + 60*60000, 300);
+  assert.equal(agPool.complete, true);
+  assert.equal(agPool.latest.value, 70);
 });

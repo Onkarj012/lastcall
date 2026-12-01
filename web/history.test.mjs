@@ -142,6 +142,18 @@ test('antigravity and grok series tolerate missing supplemental plans and break 
   assert.equal(multiGroup.segments.length, 2);
   assert.equal(multiGroup.drop, 0);
 
+  // An expired bucket must not hide a valid unexpired reading in the same poll
+  const expiredIgnored = buildSeries([{
+    account: 'ag1', provider: 'antigravity', at: '2026-11-10T01:00:00Z',
+    epoch: 'automatic', every_s: 300, plan: 'Pro',
+    windows: [
+      {id:'gemini-5h', group_id:'group-expired', kind:'5h', left:.1, reset_at:'2026-11-10T00:30:00Z'},
+      {id:'gemini-5h', group_id:'group-active', kind:'5h', left:.7, reset_at:'2026-11-10T05:00:00Z'},
+    ],
+  }], '5h');
+  assert.equal(expiredIgnored.observations[0].window.left, .7);
+  assert.equal(expiredIgnored.observations[0].window.group_id, 'group-active');
+
   // Grok freshness on 5h view respects weekly reset expiry
   const now = Date.UTC(2026, 10, 10, 0, 10);
   const freshGrok = buildAccounts([grokRow(8, .9, {windows:[{id:'weekly', kind:'week', left:.9, reset_at: new Date(now + 3600000).toISOString()}]})], [{key:'g1', provider:'xai', label:'xai'}], '5h')[0];

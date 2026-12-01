@@ -461,3 +461,31 @@ func TestTypeOnlyCredentialPollsAndRecordsHistory(t *testing.T) {
 		t.Fatalf("type-only credential did not record history: rows=%+v err=%v", rows, err)
 	}
 }
+
+// TestAntigravityWindowCapPreservesSyncCompatibility caps recorded Gemini windows at MaxRecordWindows while keeping the tightest active reading.
+func TestAntigravityWindowCapPreservesSyncCompatibility(t *testing.T) {
+	s, _, _ := testServer(t)
+	now := time.Now().UTC().Add(-time.Minute)
+	reset := now.Add(4 * time.Hour)
+	ag := cpa.Credential{Name: "ag.json", Provider: "antigravity", Email: "dev@example.com", ProjectID: "proj-1"}
+	var wins []quota.Window
+	for i := range 9 {
+		left := 0.9 - float64(i)*0.05
+		if i == 8 {
+			left = 0.15 // tightest window is past index 7
+		}
+		wins = append(wins, quota.Window{ID: "gemini-5h", GroupID: string(rune('a' + i)), Kind: "5h", Left: left, ResetAt: &reset})
+	}
+	s.recordQuota(ag, quota.Result{At: now, Plan: "Pro", Windows: wins})
+	rows, err := s.History.Read(time.Now().UTC())
+	if err != nil || len(rows) != 1 || len(rows[0].Windows) != history.MaxRecordWindows {
+		t.Fatalf("expected %d capped windows, got rows=%+v err=%v", history.MaxRecordWindows, rows, err)
+	}
+	if rows[0].Windows[0].Left != 0.15 {
+		t.Fatalf("tightest active window was not preserved: %+v", rows[0].Windows)
+	}
+	peer := history.New(t.TempDir())
+	if _, err := peer.MergeDay(now.Format("2006-01-02"), rows, time.Now().UTC()); err != nil {
+		t.Fatalf("capped row rejected by peer MergeDay: %v", err)
+	}
+}

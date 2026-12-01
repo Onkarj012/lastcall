@@ -27,10 +27,46 @@ func (s *Server) fetchQuota(ctx context.Context, c cpa.Credential) quota.Result 
 }
 
 func recordAlias(p string, c cpa.Credential, r quota.Result) string {
-	if p == "antigravity" && history.ConfirmedIdentity(c, r) {
+	if p == "antigravity" {
 		return ""
 	}
 	return history.AccountKey(c, quota.Result{})
+}
+
+func selectTrackedWindows(provider string, at time.Time, windows []quota.Window) []quota.Window {
+	var tracked []quota.Window
+	for _, w := range windows {
+		if history.TrackedWindow(provider, w) {
+			tracked = append(tracked, w)
+		}
+	}
+	if len(tracked) <= history.MaxRecordWindows {
+		return tracked
+	}
+	// Keep the tightest active window for each kind first, then fill up to MaxRecordWindows.
+	selected := make([]quota.Window, 0, history.MaxRecordWindows)
+	used := make([]bool, len(tracked))
+	for _, kind := range []string{"5h", "week"} {
+		best := -1
+		for i, w := range tracked {
+			if w.Kind != kind || w.Inferred || (w.ResetAt != nil && !w.ResetAt.After(at)) {
+				continue
+			}
+			if best == -1 || w.Left < tracked[best].Left {
+				best = i
+			}
+		}
+		if best >= 0 && len(selected) < history.MaxRecordWindows {
+			selected = append(selected, tracked[best])
+			used[best] = true
+		}
+	}
+	for i, w := range tracked {
+		if !used[i] && len(selected) < history.MaxRecordWindows {
+			selected = append(selected, w)
+		}
+	}
+	return selected
 }
 
 // recordQuota saves the fresh result before live-card cache preservation runs.
@@ -46,11 +82,7 @@ func (s *Server) recordQuota(c cpa.Credential, r quota.Result) {
 	if r.Error != "" {
 		row.Failure = "fetch_failed"
 	} else {
-		for _, w := range r.Windows {
-			if history.TrackedWindow(p, w) {
-				row.Windows = append(row.Windows, w)
-			}
-		}
+		row.Windows = selectTrackedWindows(p, r.At, r.Windows)
 	}
 	_ = s.History.Append(row) // The History page reports persistence errors; quota cards stay usable.
 }

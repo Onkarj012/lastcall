@@ -29,7 +29,10 @@ export function selectWindow(row, kind) {
   if (!candidates.length) return undefined;
   const valid = candidates.filter(w => !w.inferred && Number.isFinite(w.left) && w.left >= 0 && w.left <= 1);
   if (!valid.length) return candidates[0];
-  return valid.reduce((a, b) => !a || b.left < a.left ? b : a, null);
+  const time = Date.parse(row.at);
+  const active = Number.isFinite(time) ? valid.filter(w => !w.reset_at || !(Date.parse(w.reset_at) <= time)) : valid;
+  const pool = active.length ? active : valid;
+  return pool.reduce((a, b) => !a || b.left < a.left ? b : a, null);
 }
 
 // sameWindow compares bucket identity including group identity when reported.

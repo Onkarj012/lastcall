@@ -23,6 +23,7 @@ const RetentionDays = 30
 
 // MaxDayBytes includes recorder metadata around at most 32 MiB of observations.
 const MaxDayBytes = 64 << 20
+const MaxRecordWindows = 8
 const maxFileSize = MaxDayBytes
 const maxObservationBytes = 32 << 20
 
