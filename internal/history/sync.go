@@ -76,7 +76,7 @@ func unconfirmed(r Record) bool {
 		return false
 	}
 	switch r.Provider {
-	case "claude", "xai":
+	case "claude", "antigravity", "xai":
 		return r.Account == r.Alias || r.Account == unconfirmedKey(r.Origin, r.Alias)
 	default:
 		return false

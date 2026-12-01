@@ -27,7 +27,7 @@ func (s *Server) fetchQuota(ctx context.Context, c cpa.Credential) quota.Result 
 }
 
 func recordAlias(p string, c cpa.Credential, r quota.Result) string {
-	if p == "antigravity" {
+	if p == "antigravity" && history.ConfirmedIdentity(c, r) {
 		return ""
 	}
 	return history.AccountKey(c, quota.Result{})

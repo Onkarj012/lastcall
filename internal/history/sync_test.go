@@ -316,17 +316,49 @@ func TestSyncedFallbackKeysStayRecorderScoped(t *testing.T) {
 	if mac.Key(agConfirmed, quota.Result{}) != agKey || hp.Key(agConfirmed, quota.Result{}) != agKey {
 		t.Fatal("confirmed Antigravity account split across synced recorders")
 	}
-	// Legacy confirmed Antigravity rows that stored Alias == Account must stay on the shared key after sync is enabled.
-	legacyAG := Record{Account: agKey, Alias: agKey, Provider: "antigravity", At: now.Add(2 * time.Second), Epoch: "automatic", Every: 300, Windows: []quota.Window{{ID: "gemini-5h", Kind: "5h", Left: .7}}}
-	if err := mac.Append(legacyAG); err != nil {
+	// Confirmed Antigravity rows (no alias) stay on the shared key before and after sync is enabled.
+	confirmedAG := Record{Account: agKey, Provider: "antigravity", At: now.Add(2 * time.Second), Epoch: "automatic", Every: 300, Windows: []quota.Window{{ID: "gemini-5h", Kind: "5h", Left: .7}}}
+	if err := mac.Append(confirmedAG); err != nil {
 		t.Fatal(err)
 	}
 	agRows, err := mac.Read(now.Add(2 * time.Second))
 	if err != nil || agRows[len(agRows)-1].Account != agKey {
-		t.Fatalf("legacy confirmed Antigravity row was rewritten: rows=%+v err=%v", agRows, err)
+		t.Fatalf("confirmed Antigravity row was rewritten: rows=%+v err=%v", agRows, err)
 	}
+
+	// Unconfirmed Antigravity rows (project-only, no email) reconcile pre-sync local rows and stay isolated across peers.
+	agMac, agHP := New(t.TempDir()), New(t.TempDir())
 	agUnconfirmed := cpa.Credential{Provider: "antigravity", Name: "ag.json", ProjectID: "proj-1"}
-	if mac.Key(agUnconfirmed, quota.Result{}) == hp.Key(agUnconfirmed, quota.Result{}) {
-		t.Fatal("unconfirmed Antigravity credential merged across synced recorders")
+	agAlias := AccountKey(agUnconfirmed, quota.Result{})
+	preAG := Record{Account: agAlias, Alias: agAlias, Provider: "antigravity", At: now.Add(-time.Minute), Epoch: "automatic", Every: 300, Windows: []quota.Window{{ID: "gemini-5h", Kind: "5h", Left: .9}}}
+	if err := agMac.Append(preAG); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Store{agMac, agHP} {
+		if err := s.EnableSync(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agMacKey := agMac.Key(agUnconfirmed, quota.Result{})
+	agHPKey := agHP.Key(agUnconfirmed, quota.Result{})
+	if agMacKey == agHPKey || agMacKey == agAlias || agHPKey == agAlias {
+		t.Fatalf("unconfirmed Antigravity keys were not recorder-scoped: mac=%s hp=%s alias=%s", agMacKey, agHPKey, agAlias)
+	}
+	if err := agMac.Append(Record{Account: agMacKey, Alias: agAlias, Provider: "antigravity", At: now, Epoch: "automatic", Every: 300, Windows: []quota.Window{{ID: "gemini-5h", Kind: "5h", Left: .8}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := agHP.Append(Record{Account: agHPKey, Alias: agAlias, Provider: "antigravity", At: now.Add(time.Second), Epoch: "automatic", Every: 300, Windows: []quota.Window{{ID: "gemini-5h", Kind: "5h", Left: .6}}}); err != nil {
+		t.Fatal(err)
+	}
+	agRemote, err := agHP.Day(day, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agMac.MergeDay(day, agRemote, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	mergedAG, err := agMac.Read(now.Add(time.Second))
+	if err != nil || len(mergedAG) != 3 || mergedAG[0].Account != agMacKey || mergedAG[1].Account != agMacKey || mergedAG[2].Account != agHPKey {
+		t.Fatalf("unconfirmed Antigravity reconciliation or peer isolation failed: rows=%+v err=%v", mergedAG, err)
 	}
 }
